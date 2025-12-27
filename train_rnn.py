@@ -127,11 +127,11 @@ def main():
     parser.add_argument('--attention_type', type=str, default='dot',
                        choices=['dot', 'multiplicative', 'additive'],
                        help='Attention mechanism type')
-    parser.add_argument('--batch_size', type=int, default=512,
+    parser.add_argument('--batch_size', type=int, default=256,
                        help='Batch size')
     parser.add_argument('--num_epochs', type=int, default=20,
                        help='Number of training epochs')
-    parser.add_argument('--learning_rate', type=float, default=0.001,
+    parser.add_argument('--learning_rate', type=float, default=5e-4,
                        help='Learning rate')
     parser.add_argument('--teacher_forcing_ratio', type=float, default=0.5,
                        help='Teacher Forcing ratio')
@@ -145,18 +145,40 @@ def main():
                        help='Model save directory')
     parser.add_argument('--save_name', type=str, default='rnn_model',
                        help='Model save name')
-    
+    # wandb
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default="NMT-RNN",
+    )
+    parser.add_argument(
+        "--wandb_entity",
+        type=str,
+        default="wangbei010118-harbin-institute-of-technology",
+    )
+    parser.add_argument("--wandb_key", 
+        type=str, 
+        default=None,
+        help="WandB API key for login")
+
     args = parser.parse_args()
     
+    # Create save directory
+    args.save_dir = os.path.join(args.save_dir, args.save_name)
+    os.makedirs(args.save_dir, exist_ok=True)
+
+    os.environ["WANDB_DIR"] = f"{os.path.abspath(args.save_dir)}"
+    if args.wandb_key:
+        wandb.login(key=args.wandb_key)
+    else:
+        pass
     wandb.init(
-        project="NMT-Project",
+        project=args.wandb_project,
+        entity=args.wandb_entity,
         name=args.save_name,
         config=vars(args)
     )
 
-    # Create save directory
-    os.makedirs(args.save_dir, exist_ok=True)
-    
     # Load data
     print("Loading data...")
     train_file = os.path.join(args.data_dir, args.train_file)
@@ -209,7 +231,7 @@ def main():
     config = vars(args)
     config['src_vocab_size'] = len(src_vocab)
     config['trg_vocab_size'] = len(trg_vocab)
-    with open(os.path.join(args.save_dir, f'{args.save_name}_config.json'), 'w') as f:
+    with open(os.path.join(args.save_dir, f'config.json'), 'w') as f:
         json.dump(config, f, indent=2)
     
     # Training loop
@@ -258,10 +280,10 @@ def main():
                 'bleu': bleu_score,
                 'src_vocab': src_vocab,
                 'trg_vocab': trg_vocab,
-            }, os.path.join(args.save_dir, f'{args.save_name}_best.pt'))
+            }, os.path.join(args.save_dir, f'best.pt'))
             print(f"Saved best model with BLEU: {bleu_score:.4f}")
             wandb.run.summary["best_bleu"] = bleu_score
-            
+
         # Periodically save checkpoint
         if (epoch + 1) % 5 == 0:
             torch.save({
@@ -269,7 +291,7 @@ def main():
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
                 'bleu': bleu_score,
-            }, os.path.join(args.save_dir, f'{args.save_name}_epoch{epoch+1}.pt'))
+            }, os.path.join(args.save_dir, f'epoch{epoch+1}.pt'))
     
     # Save training history
     history = {
@@ -277,7 +299,7 @@ def main():
         'valid_losses': valid_losses,
         'valid_bleus': valid_bleus
     }
-    with open(os.path.join(args.save_dir, f'{args.save_name}_history.json'), 'w') as f:
+    with open(os.path.join(args.save_dir, f'history.json'), 'w') as f:
         json.dump(history, f, indent=2)
     
     print(f"\nTraining completed! Best BLEU: {best_bleu:.4f}")

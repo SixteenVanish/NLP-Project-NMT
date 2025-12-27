@@ -136,11 +136,11 @@ def main():
     parser.add_argument('--model_name', type=str, default='t5-small',
                         choices=['t5-small', 't5-base', 't5-large'],
                         help='Pretrained T5 model name')
-    parser.add_argument('--batch_size', type=int, default=128,
+    parser.add_argument('--batch_size', type=int, default=64,
                         help='Batch size')
     parser.add_argument('--num_epochs', type=int, default=5,
                         help='Number of training epochs')
-    parser.add_argument('--learning_rate', type=float, default=2e-4,
+    parser.add_argument('--learning_rate', type=float, default=1e-4,
                         help='Learning rate')
     parser.add_argument('--max_len', type=int, default=512,
                         help='Maximum sequence length')
@@ -148,17 +148,39 @@ def main():
                         help='Directory to save the model')
     parser.add_argument('--save_name', type=str, default='t5_model',
                         help='Model save name')
-
-    
+    # wandb
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default="NMT-T5",
+    )
+    parser.add_argument(
+        "--wandb_entity",
+        type=str,
+        default="wangbei010118-harbin-institute-of-technology",
+    )
+    parser.add_argument("--wandb_key", 
+        type=str, 
+        default=None,
+        help="WandB API key for login")
+        
     args = parser.parse_args()
     
+    # Create save directory
+    args.save_dir = os.path.join(args.save_dir, args.save_name)
+    os.makedirs(args.save_dir, exist_ok=True)
+
+    os.environ["WANDB_DIR"] = f"{os.path.abspath(args.save_dir)}"
+    if args.wandb_key:
+        wandb.login(key=args.wandb_key)
+    else:
+        pass
     wandb.init(
-        project="NMT-Project",
+        project=args.wandb_project,
+        entity=args.wandb_entity,
         name=args.save_name,
         config=vars(args)
     )
-
-    os.makedirs(args.save_dir, exist_ok=True)
     
     print(f"Loading {args.model_name}...")
     tokenizer = T5Tokenizer.from_pretrained(args.model_name)
@@ -182,7 +204,7 @@ def main():
     optimizer = optim.AdamW(model.parameters(), lr=args.learning_rate)
     
     config = vars(args)
-    with open(os.path.join(args.save_dir, f'{args.save_name}_config.json'), 'w') as f:
+    with open(os.path.join(args.save_dir, f'config.json'), 'w') as f:
         json.dump(config, f, indent=2)
     
     best_bleu = 0
@@ -215,17 +237,17 @@ def main():
         
         if bleu_score > best_bleu:
             best_bleu = bleu_score
-            model.save_pretrained(os.path.join(args.save_dir, f'{args.save_name}_best'))
-            tokenizer.save_pretrained(os.path.join(args.save_dir, f'{args.save_name}_best'))
+            model.save_pretrained(os.path.join(args.save_dir, f'best'))
+            tokenizer.save_pretrained(os.path.join(args.save_dir, f'best'))
             print(f"Saved best model with BLEU: {bleu_score:.4f}")
             wandb.run.summary["best_bleu"] = bleu_score
-            
+
     history = {
         'train_losses': train_losses,
         'valid_losses': valid_losses,
         'valid_bleus': valid_bleus
     }
-    with open(os.path.join(args.save_dir, f'{args.save_name}_history.json'), 'w') as f:
+    with open(os.path.join(args.save_dir, f'history.json'), 'w') as f:
         json.dump(history, f, indent=2)
     
     print(f"\nTraining completed! Best BLEU: {best_bleu:.4f}")
