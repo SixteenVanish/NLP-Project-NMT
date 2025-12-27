@@ -1,0 +1,289 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+import argparse
+import os
+import json
+from tqdm import tqdm
+import numpy as np
+import wandb
+
+from data_process import load_data, collate_fn
+from models.rnn_nmt import RNNSeq2Seq
+from utils import calculate_bleu_corpus, greedy_decode
+
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def train_epoch(model, dataloader, optimizer, criterion, teacher_forcing_ratio=1.0):
+    """Train one epoch"""
+    model.train()
+    total_loss = 0
+    num_batches = 0
+    
+    for src, trg in tqdm(dataloader, desc="Training"):
+        src = src.to(device)
+        trg = trg.to(device)
+        
+        # Prepare input and target
+        # model output is [batch_size, trg_len-1, vocab_size]
+        # target should be [batch_size, trg_len-1]
+        trg_input = trg[:, :-1]  # Remove last token
+        trg_target = trg[:, 1:]  # Remove first token (<sos>)
+        
+        optimizer.zero_grad()
+        
+        # Forward pass
+        output = model(src, trg_input, teacher_forcing_ratio=teacher_forcing_ratio)
+        
+        # Compute loss
+        output = output.reshape(-1, output.size(-1))
+        trg_target = trg_target.reshape(-1)
+        
+        loss = criterion(output, trg_target)
+        
+        # Backward pass
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        optimizer.step()
+        
+        total_loss += loss.item()
+        num_batches += 1
+    
+    return total_loss / num_batches if num_batches > 0 else 0
+
+
+def evaluate(model, dataloader, criterion, trg_vocab, max_decode_len=128):
+    """Evaluate model"""
+    model.eval()
+    total_loss = 0
+    num_batches = 0
+    
+    all_references = []
+    all_candidates = []
+    
+    sos_token = trg_vocab.special_tokens["<sos>"]
+    eos_token = trg_vocab.special_tokens["<eos>"]
+    
+    with torch.no_grad():
+        for src, trg in tqdm(dataloader, desc="Evaluating"):
+            src = src.to(device)
+            trg = trg.to(device)
+            
+            # Compute loss
+            trg_input = trg[:, :-1]
+            trg_target = trg[:, 1:]
+            output = model(src, trg_input, teacher_forcing_ratio=1.0)
+            
+            output_flat = output.reshape(-1, output.size(-1))
+            trg_target_flat = trg_target.reshape(-1)
+            loss = criterion(output_flat, trg_target_flat)
+            total_loss += loss.item()
+            num_batches += 1
+            
+            # Decode and generate translations
+            for i in range(src.size(0)):
+                src_single = src[i:i+1]
+                decoded = greedy_decode(
+                    model, src_single, None, max_decode_len,
+                    sos_token, eos_token, device
+                )
+                
+                # Convert to token list
+                decoded_tokens = trg_vocab.decode(
+                    decoded[0].cpu().tolist(), remove_special=True
+                )
+                target_tokens = trg_vocab.decode(
+                    trg[i, 1:].cpu().tolist(), remove_special=True
+                )
+                
+                all_candidates.append(decoded_tokens)
+                all_references.append(target_tokens)
+    
+    avg_loss = total_loss / num_batches if num_batches > 0 else 0
+    bleu_score = calculate_bleu_corpus(all_references, all_candidates)
+    
+    return avg_loss, bleu_score
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Train RNN-based NMT')
+    parser.add_argument('--data_dir', type=str, 
+                       default='data/AP0004_MidtermFinal_translation_dataset_zh_en',
+                       help='Data directory')
+    parser.add_argument('--train_file', type=str, default='train_10k.jsonl',
+                       help='Training file name')
+    parser.add_argument('--valid_file', type=str, default='valid.jsonl',
+                       help='Validation file name')
+    parser.add_argument('--embed_size', type=int, default=256,
+                       help='Embedding dimension')
+    parser.add_argument('--hidden_size', type=int, default=512,
+                       help='Hidden layer dimension')
+    parser.add_argument('--num_layers', type=int, default=2,
+                       help='Number of RNN layers')
+    parser.add_argument('--cell_type', type=str, default='gru',
+                       choices=['gru', 'lstm'], help='RNN cell type')
+    parser.add_argument('--attention_type', type=str, default='dot',
+                       choices=['dot', 'multiplicative', 'additive'],
+                       help='Attention mechanism type')
+    parser.add_argument('--batch_size', type=int, default=512,
+                       help='Batch size')
+    parser.add_argument('--num_epochs', type=int, default=20,
+                       help='Number of training epochs')
+    parser.add_argument('--learning_rate', type=float, default=0.001,
+                       help='Learning rate')
+    parser.add_argument('--teacher_forcing_ratio', type=float, default=0.5,
+                       help='Teacher Forcing ratio')
+    parser.add_argument('--dropout', type=float, default=0.3,
+                       help='Dropout rate')
+    parser.add_argument('--max_len', type=int, default=128,
+                       help='Maximum sequence length')
+    parser.add_argument('--min_freq', type=int, default=2,
+                       help='Minimum token frequency')
+    parser.add_argument('--save_dir', type=str, default='checkpoints/rnn',
+                       help='Model save directory')
+    parser.add_argument('--save_name', type=str, default='rnn_model',
+                       help='Model save name')
+    
+    args = parser.parse_args()
+    
+    wandb.init(
+        project="NMT-Project",
+        name=args.save_name,
+        config=vars(args)
+    )
+
+    # Create save directory
+    os.makedirs(args.save_dir, exist_ok=True)
+    
+    # Load data
+    print("Loading data...")
+    train_file = os.path.join(args.data_dir, args.train_file)
+    valid_file = os.path.join(args.data_dir, args.valid_file)
+    
+    train_dataset, valid_dataset, _, src_vocab, trg_vocab = load_data(
+        train_file, valid_file, max_len=args.max_len, min_freq=args.min_freq
+    )
+    
+    print(f"Source vocab size: {len(src_vocab)}")
+    print(f"Target vocab size: {len(trg_vocab)}")
+    print(f"Train dataset size: {len(train_dataset)}")
+    print(f"Valid dataset size: {len(valid_dataset)}")
+    
+    # Create data loaders
+    train_loader = DataLoader(
+        train_dataset, batch_size=args.batch_size, shuffle=True,
+        collate_fn=lambda batch: collate_fn(batch, pad_idx=0), 
+        num_workers=8, pin_memory=True
+    )
+    valid_loader = DataLoader(
+        valid_dataset, batch_size=args.batch_size, shuffle=False,
+        collate_fn=lambda batch: collate_fn(batch, pad_idx=0), 
+        num_workers=8, pin_memory=True
+    )
+    
+    # Create model
+    print("Creating model...")
+    model = RNNSeq2Seq(
+        src_vocab_size=len(src_vocab),
+        trg_vocab_size=len(trg_vocab),
+        embed_size=args.embed_size,
+        hidden_size=args.hidden_size,
+        num_layers=args.num_layers,
+        cell_type=args.cell_type,
+        attention_type=args.attention_type,
+        dropout=args.dropout
+    ).to(device)
+    
+    print(f"Model parameters: {sum(p.numel() for p in model.parameters())}")
+    
+    # Loss function and optimizer
+    criterion = nn.CrossEntropyLoss(ignore_index=0)  # Ignore padding
+    optimizer = optim.Adam(model.parameters(), lr=args.learning_rate)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min', factor=0.5, patience=3
+    )
+    
+    # Save configuration
+    config = vars(args)
+    config['src_vocab_size'] = len(src_vocab)
+    config['trg_vocab_size'] = len(trg_vocab)
+    with open(os.path.join(args.save_dir, f'{args.save_name}_config.json'), 'w') as f:
+        json.dump(config, f, indent=2)
+    
+    # Training loop
+    best_bleu = 0
+    train_losses = []
+    valid_losses = []
+    valid_bleus = []
+    
+    print("\nStarting training...")
+    for epoch in range(args.num_epochs):
+        print(f"\nEpoch {epoch + 1}/{args.num_epochs}")
+        
+        # Training
+        train_loss = train_epoch(
+            model, train_loader, optimizer, criterion, args.teacher_forcing_ratio
+        )
+        train_losses.append(train_loss)
+        
+        # Validation
+        valid_loss, bleu_score = evaluate(model, valid_loader, criterion, trg_vocab)
+        valid_losses.append(valid_loss)
+        valid_bleus.append(bleu_score)
+        
+        print(f"Train Loss: {train_loss:.4f}")
+        print(f"Valid Loss: {valid_loss:.4f}")
+        print(f"Valid BLEU: {bleu_score:.4f}")
+        
+        wandb.log({
+            "epoch": epoch + 1,
+            "train_loss": train_loss,
+            "valid_loss": valid_loss,
+            "valid_bleu": bleu_score,
+            "learning_rate": optimizer.param_groups[0]['lr']
+        })
+
+        # Learning rate scheduling
+        scheduler.step(valid_loss)
+        
+        # Save best model
+        if bleu_score > best_bleu:
+            best_bleu = bleu_score
+            torch.save({
+                'epoch': epoch,
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'bleu': bleu_score,
+                'src_vocab': src_vocab,
+                'trg_vocab': trg_vocab,
+            }, os.path.join(args.save_dir, f'{args.save_name}_best.pt'))
+            print(f"Saved best model with BLEU: {bleu_score:.4f}")
+            wandb.run.summary["best_bleu"] = bleu_score
+            
+        # Periodically save checkpoint
+        if (epoch + 1) % 5 == 0:
+            torch.save({
+                'epoch': epoch,
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'bleu': bleu_score,
+            }, os.path.join(args.save_dir, f'{args.save_name}_epoch{epoch+1}.pt'))
+    
+    # Save training history
+    history = {
+        'train_losses': train_losses,
+        'valid_losses': valid_losses,
+        'valid_bleus': valid_bleus
+    }
+    with open(os.path.join(args.save_dir, f'{args.save_name}_history.json'), 'w') as f:
+        json.dump(history, f, indent=2)
+    
+    print(f"\nTraining completed! Best BLEU: {best_bleu:.4f}")
+
+
+
+if __name__ == '__main__':
+    main()
+
