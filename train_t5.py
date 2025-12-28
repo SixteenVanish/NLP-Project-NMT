@@ -167,6 +167,11 @@ def main():
     parser.add_argument('--save_name', type=str, default='t5_model',
                         help='Model save name')
     # wandb
+    parser.add_argument('--report_to_wandb', 
+        type=bool, 
+        default=False,
+        action='store_true',
+        help='Report to WandB')
     parser.add_argument(
         "--wandb_project",
         type=str,
@@ -190,17 +195,18 @@ def main():
     args.save_dir = os.path.join(args.save_dir, args.save_name)
     os.makedirs(args.save_dir, exist_ok=True)
 
-    os.environ["WANDB_DIR"] = f"{os.path.abspath(args.save_dir)}"
-    if args.wandb_key:
-        wandb.login(key=args.wandb_key)
-    else:
-        pass
-    wandb.init(
-        project=args.wandb_project,
-        entity=args.wandb_entity,
-        name=args.save_name,
-        config=vars(args)
-    )
+    if args.report_to_wandb:
+        os.environ["WANDB_DIR"] = f"{os.path.abspath(args.save_dir)}"
+        if args.wandb_key:
+            wandb.login(key=args.wandb_key)
+        else:
+            pass
+        wandb.init(
+            project=args.wandb_project,
+            entity=args.wandb_entity,
+            name=args.save_name,
+            config=vars(args)
+        )
     
     print(f"Loading {args.model_name}...")
     tokenizer = T5Tokenizer.from_pretrained(args.model_name)
@@ -251,14 +257,15 @@ def main():
         print(f"Valid Strict BLEU: {strict_bleu:.4f}")
         print(f"Valid Smooth BLEU: {smooth_bleu:.4f}")
 
-        wandb.log({
-            "epoch": epoch + 1,
-            "train_loss": train_loss,
-            "valid_loss": valid_loss,
-            "valid_strict_bleu": strict_bleu,
-            "valid_smooth_bleu": smooth_bleu,
-            "learning_rate": optimizer.param_groups[0]['lr']
-        })
+        if args.report_to_wandb:
+            wandb.log({
+                "epoch": epoch + 1,
+                "train_loss": train_loss,
+                "valid_loss": valid_loss,
+                "valid_strict_bleu": strict_bleu,
+                "valid_smooth_bleu": smooth_bleu,
+                "learning_rate": optimizer.param_groups[0]['lr']
+            })
         
         if strict_bleu > best_bleu:
             best_bleu = strict_bleu
@@ -266,7 +273,8 @@ def main():
             model.save_pretrained(os.path.join(args.save_dir, f'best'))
             tokenizer.save_pretrained(os.path.join(args.save_dir, f'best'))
             print(f"Saved best model with BLEU: {strict_bleu:.4f}")
-            wandb.run.summary["best_bleu"] = strict_bleu
+            if args.report_to_wandb:
+                wandb.run.summary["best_bleu"] = strict_bleu
 
     history = {
         'train_losses': train_losses,
