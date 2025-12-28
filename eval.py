@@ -4,18 +4,19 @@ import os
 import json
 from tqdm import tqdm
 
+import data_process
 from data_process import load_data, collate_fn, TranslationDataset
 from torch.utils.data import DataLoader
 from models.rnn_nmt import RNNSeq2Seq
 from models.transformer_nmt import TransformerNMT
 from utils import calculate_bleu_corpus, greedy_decode, beam_search_decode
 
+torch.serialization.add_safe_globals([data_process.Vocab])
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 
 def evaluate_model(model, dataloader, trg_vocab, model_type='rnn', 
                    max_decode_len=128, use_beam_search=False, beam_size=5):
-    """评估模型"""
     model.eval()
     
     all_references = []
@@ -29,7 +30,6 @@ def evaluate_model(model, dataloader, trg_vocab, model_type='rnn',
             src = src.to(device)
             trg = trg.to(device)
             
-            # 解码生成翻译
             for i in range(src.size(0)):
                 src_single = src[i:i+1]
                 
@@ -50,7 +50,6 @@ def evaluate_model(model, dataloader, trg_vocab, model_type='rnn',
                         sos_token, eos_token, device
                     )
                 
-                # 转换为token列表
                 decoded_tokens = trg_vocab.decode(
                     decoded[0].cpu().tolist(), remove_special=True
                 )
@@ -61,45 +60,42 @@ def evaluate_model(model, dataloader, trg_vocab, model_type='rnn',
                 all_candidates.append(decoded_tokens)
                 all_references.append(target_tokens)
     
-    bleu_score = calculate_bleu_corpus(all_references, all_candidates)
+    strict_bleu, smooth_bleu = calculate_bleu_corpus(all_references, all_candidates)
     
-    return bleu_score, all_references, all_candidates
+    return strict_bleu, smooth_bleu, all_references, all_candidates
 
 
 def main():
     parser = argparse.ArgumentParser(description='Evaluate NMT model')
     parser.add_argument('--checkpoint', type=str, required=True,
-                       help='模型checkpoint路径')
+                       help='Checkpoint path')
     parser.add_argument('--data_dir', type=str,
                        default='data/AP0004_MidtermFinal_translation_dataset_zh_en',
-                       help='数据目录')
+                       help='Data directory')
     parser.add_argument('--test_file', type=str, default='test.jsonl',
-                       help='测试文件名')
+                       help='Test file')
     parser.add_argument('--model_type', type=str, default='rnn',
                        choices=['rnn', 'transformer'],
-                       help='模型类型')
+                       help='Model type')
     parser.add_argument('--batch_size', type=int, default=32,
-                       help='批次大小')
+                       help='Batch size')
     parser.add_argument('--max_decode_len', type=int, default=128,
-                       help='最大解码长度')
+                       help='Maximum decoding length')
     parser.add_argument('--use_beam_search', action='store_true',
-                       help='使用beam search解码')
+                       help='Use beam search decoding')
     parser.add_argument('--beam_size', type=int, default=5,
-                       help='Beam search的大小')
+                       help='Beam search size')
     parser.add_argument('--output_file', type=str, default=None,
-                       help='输出结果文件（JSON格式）')
+                       help='Output results file (JSON format)')
     
     args = parser.parse_args()
     
-    # 加载checkpoint
     print(f"Loading checkpoint from {args.checkpoint}...")
     checkpoint = torch.load(args.checkpoint, map_location=device)
     
-    # 获取词汇表
     src_vocab = checkpoint['src_vocab']
     trg_vocab = checkpoint['trg_vocab']
     
-    # 加载配置（如果存在）
     config_path = args.checkpoint.replace('_best.pt', '_config.json')
     if os.path.exists(config_path):
         with open(config_path, 'r') as f:
@@ -107,7 +103,6 @@ def main():
     else:
         config = {}
     
-    # 创建模型
     print("Creating model...")
     if args.model_type == 'rnn':
         model = RNNSeq2Seq(
@@ -134,11 +129,9 @@ def main():
             norm_type=config.get('norm_type', 'layernorm')
         ).to(device)
     
-    # 加载模型权重
     model.load_state_dict(checkpoint['model_state_dict'])
     print(f"Model loaded. BLEU in checkpoint: {checkpoint.get('bleu', 'N/A')}")
     
-    # 加载测试数据
     print("Loading test data...")
     test_file = os.path.join(args.data_dir, args.test_file)
     test_dataset = TranslationDataset(
@@ -151,19 +144,18 @@ def main():
     
     print(f"Test dataset size: {len(test_dataset)}")
     
-    # 评估
     print("\nEvaluating model...")
-    bleu_score, references, candidates = evaluate_model(
+    strict_bleu, smooth_bleu, references, candidates = evaluate_model(
         model, test_loader, trg_vocab, args.model_type,
         args.max_decode_len, args.use_beam_search, args.beam_size
     )
     
-    print(f"\nBLEU Score: {bleu_score:.4f}")
+    print(f"\nStrict BLEU: {strict_bleu:.4f}, Smooth BLEU: {smooth_bleu:.4f}")
     
-    # 保存结果
     if args.output_file:
         results = {
-            'bleu_score': bleu_score,
+            'strict_bleu': strict_bleu,
+            'smooth_bleu': smooth_bleu,
             'references': [ref for ref in references],
             'candidates': [cand for cand in candidates],
             'num_samples': len(references)

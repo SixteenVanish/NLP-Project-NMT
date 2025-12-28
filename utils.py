@@ -3,26 +3,12 @@ import torch.nn.functional as F
 import math
 from collections import Counter
 
-def calculate_bleu(reference, candidate, n=4):
-    """
-    Calculate BLEU score (simplified version for basic evaluation)
-    
-    Args:
-        reference: Reference translation (list of tokens)
-        candidate: Candidate translation (list of tokens)
-        n: Maximum n for n-gram
-    
-    Returns:
-        bleu_score: BLEU score (between 0-1)
-    """
+def calculate_bleu(reference, candidate, n=4, smooth=False):
     if len(candidate) == 0:
         return 0.0
     
-    # Calculate precision for each n-gram
     precisions = []
-    
     for i in range(1, n + 1):
-        # Get n-grams
         ref_ngrams = get_ngrams(reference, i)
         cand_ngrams = get_ngrams(candidate, i)
         
@@ -30,7 +16,6 @@ def calculate_bleu(reference, candidate, n=4):
             precisions.append(0.0)
             continue
         
-        # Count matched n-grams
         matches = 0
         ref_counter = Counter(ref_ngrams)
         cand_counter = Counter(cand_ngrams)
@@ -38,24 +23,41 @@ def calculate_bleu(reference, candidate, n=4):
         for ngram, count in cand_counter.items():
             matches += min(count, ref_counter.get(ngram, 0))
         
-        precision = matches / len(cand_ngrams)
+        if smooth and matches == 0:
+            precision = 0.1 / len(cand_ngrams)
+        else:
+            precision = matches / len(cand_ngrams)
+        
         precisions.append(precision)
     
-    # Calculate geometric mean (if any precision is 0, BLEU is 0)
-    if any(p == 0 for p in precisions):
+    if not smooth and any(p == 0 for p in precisions):
         return 0.0
     
-    # Brevity Penalty
+    log_precision = sum(math.log(p if p > 0 else 1e-9) for p in precisions) / n
+    
+    # 长度惩罚 (BP)
     if len(candidate) < len(reference):
         bp = math.exp(1 - len(reference) / len(candidate))
     else:
         bp = 1.0
+        
+    return bp * math.exp(log_precision)
+
+
+def calculate_bleu_corpus(references, candidates, n=4):
+    strict_scores = []
+    smooth_scores = []
     
-    # Geometric mean
-    log_precision = sum(math.log(p) for p in precisions) / n
-    bleu = bp * math.exp(log_precision)
+    for ref, cand in zip(references, candidates):
+        # 计算严格版
+        strict_scores.append(calculate_bleu(ref, cand, n, smooth=False))
+        # 计算平滑版
+        smooth_scores.append(calculate_bleu(ref, cand, n, smooth=True))
     
-    return bleu
+    avg_strict = sum(strict_scores) / len(strict_scores) if strict_scores else 0.0
+    avg_smooth = sum(smooth_scores) / len(smooth_scores) if smooth_scores else 0.0
+    
+    return avg_strict, avg_smooth
 
 
 def get_ngrams(tokens, n):
@@ -65,29 +67,6 @@ def get_ngrams(tokens, n):
         ngram = tuple(tokens[i:i+n])
         ngrams.append(ngram)
     return ngrams
-
-
-def calculate_bleu_corpus(references, candidates, n=4):
-    """
-    Calculate average BLEU score for entire corpus
-    
-    Args:
-        references: List of reference translations (each element is a list of tokens)
-        candidates: List of candidate translations (each element is a list of tokens)
-        n: Maximum n for n-gram
-    
-    Returns:
-        avg_bleu: Average BLEU score
-    """
-    assert len(references) == len(candidates), \
-        f"References and candidates must have the same length: {len(references)} vs {len(candidates)}"
-    
-    bleu_scores = []
-    for ref, cand in zip(references, candidates):
-        bleu = calculate_bleu(ref, cand, n)
-        bleu_scores.append(bleu)
-    
-    return sum(bleu_scores) / len(bleu_scores) if bleu_scores else 0.0
 
 
 def greedy_decode(model, src, src_mask, max_len, start_token, end_token, device):

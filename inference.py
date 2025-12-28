@@ -14,25 +14,9 @@ device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 def translate_sentence(model, sentence, src_vocab, trg_vocab, model_type='rnn',
                        max_len=128, use_beam_search=False, beam_size=5):
-    """
-    翻译单个句子
-    
-    Args:
-        model: 模型
-        sentence: 源语言句子（中文）
-        src_vocab: 源语言词汇表
-        trg_vocab: 目标语言词汇表
-        model_type: 模型类型
-        max_len: 最大解码长度
-        use_beam_search: 是否使用beam search
-        beam_size: beam大小
-    
-    Returns:
-        translated: 翻译结果（英文token列表）
-    """
     model.eval()
     
-    # 分词和编码
+    # tokenize and encode
     src_tokens = tokenize_cn(sentence)
     src_ids = [src_vocab.special_tokens["<sos>"]] + \
               src_vocab.encode(src_tokens) + \
@@ -43,7 +27,7 @@ def translate_sentence(model, sentence, src_vocab, trg_vocab, model_type='rnn',
     sos_token = trg_vocab.special_tokens["<sos>"]
     eos_token = trg_vocab.special_tokens["<eos>"]
     
-    # 解码
+    # decode
     with torch.no_grad():
         if model_type == 'transformer':
             if use_beam_search:
@@ -62,7 +46,7 @@ def translate_sentence(model, sentence, src_vocab, trg_vocab, model_type='rnn',
                 sos_token, eos_token, device
             )
         
-        # 解码为token列表
+        # decode to token list
         decoded_tokens = trg_vocab.decode(
             decoded[0].cpu().tolist(), remove_special=True
         )
@@ -73,41 +57,37 @@ def translate_sentence(model, sentence, src_vocab, trg_vocab, model_type='rnn',
 def main():
     parser = argparse.ArgumentParser(description='Inference script for NMT')
     parser.add_argument('--checkpoint', type=str, required=True,
-                       help='模型checkpoint路径')
+                       help='Checkpoint path')
     parser.add_argument('--model_type', type=str, default='rnn',
                        choices=['rnn', 'transformer'],
-                       help='模型类型')
+                       help='Model type')
     parser.add_argument('--input', type=str, default=None,
-                       help='输入句子（中文）')
+                       help='Input sentence (Chinese)')
     parser.add_argument('--input_file', type=str, default=None,
-                       help='输入文件（每行一个中文句子）')
+                       help='Input file (one sentence per line)')
     parser.add_argument('--output_file', type=str, default=None,
-                       help='输出文件')
+                       help='Output file')
     parser.add_argument('--max_len', type=int, default=128,
-                       help='最大解码长度')
+                       help='Maximum decoding length')
     parser.add_argument('--use_beam_search', action='store_true',
-                       help='使用beam search解码')
+                       help='Use beam search decoding')
     parser.add_argument('--beam_size', type=int, default=5,
-                       help='Beam search的大小')
+                       help='Beam search size')
     
     args = parser.parse_args()
     
-    # 加载checkpoint
     print(f"Loading checkpoint from {args.checkpoint}...")
     checkpoint = torch.load(args.checkpoint, map_location=device)
     
-    # 获取词汇表
     src_vocab = checkpoint['src_vocab']
     trg_vocab = checkpoint['trg_vocab']
     
-    # 加载配置
     config_path = args.checkpoint.replace('_best.pt', '_config.json')
     config = {}
     if os.path.exists(config_path):
         with open(config_path, 'r') as f:
             config = json.load(f)
     
-    # 创建模型
     print("Creating model...")
     if args.model_type == 'rnn':
         model = RNNSeq2Seq(
@@ -134,30 +114,24 @@ def main():
             norm_type=config.get('norm_type', 'layernorm')
         ).to(device)
     
-    # 加载模型权重
     model.load_state_dict(checkpoint['model_state_dict'])
     print("Model loaded successfully!")
     
-    # 处理输入
     if args.input:
-        # 单个句子
         sentences = [args.input]
     elif args.input_file:
-        # 从文件读取
         with open(args.input_file, 'r', encoding='utf-8') as f:
             sentences = [line.strip() for line in f if line.strip()]
     else:
-        # 交互模式
-        print("\n进入交互模式，输入中文句子进行翻译（输入'exit'退出）:")
+        print("\nEnter interactive mode, input Chinese sentences for translation (enter 'exit' to exit):")
         sentences = []
         while True:
-            sentence = input("\n输入: ")
+            sentence = input("\nInput: ")
             if sentence.lower() == 'exit':
                 break
             if sentence.strip():
                 sentences.append(sentence)
     
-    # 翻译
     results = []
     for sentence in sentences:
         translated_tokens = translate_sentence(
@@ -167,15 +141,14 @@ def main():
         translated = ' '.join(translated_tokens)
         results.append(translated)
         
-        print(f"\n原文: {sentence}")
-        print(f"翻译: {translated}")
+        print(f"\nOriginal: {sentence}")
+        print(f"Translation: {translated}")
     
-    # 保存结果
     if args.output_file:
         with open(args.output_file, 'w', encoding='utf-8') as f:
             for result in results:
                 f.write(result + '\n')
-        print(f"\n结果已保存到 {args.output_file}")
+        print(f"\nResults saved to {args.output_file}")
 
 
 if __name__ == '__main__':

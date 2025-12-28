@@ -8,12 +8,27 @@ import json
 from tqdm import tqdm
 import numpy as np
 import wandb
+import random
 
 from data_process import load_data, collate_fn
 from models.rnn_nmt import RNNSeq2Seq
 from utils import calculate_bleu_corpus, greedy_decode
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def set_seed(seed=42):
+    random.seed(seed)
+    os.environ['PYTHONHASHSEED'] = str(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    
+    print(f"Seed set to: {seed}")
 
 
 def train_epoch(model, dataloader, optimizer, criterion, teacher_forcing_ratio=1.0):
@@ -102,13 +117,15 @@ def evaluate(model, dataloader, criterion, trg_vocab, max_decode_len=128):
                 all_references.append(target_tokens)
     
     avg_loss = total_loss / num_batches if num_batches > 0 else 0
-    bleu_score = calculate_bleu_corpus(all_references, all_candidates)
+    strict_bleu, smooth_bleu = calculate_bleu_corpus(all_references, all_candidates)
     
-    return avg_loss, bleu_score
+    return avg_loss, strict_bleu, smooth_bleu
 
 
 def main():
     parser = argparse.ArgumentParser(description='Train RNN-based NMT')
+    parser.add_argument('--seed', type=int, default=42,
+                       help='Random seed')
     parser.add_argument('--data_dir', type=str, 
                        default='data/AP0004_MidtermFinal_translation_dataset_zh_en',
                        help='Data directory')
@@ -163,6 +180,8 @@ def main():
 
     args = parser.parse_args()
     
+    set_seed(args.seed)
+
     # Create save directory
     args.save_dir = os.path.join(args.save_dir, args.save_name)
     os.makedirs(args.save_dir, exist_ok=True)
@@ -236,9 +255,11 @@ def main():
     
     # Training loop
     best_bleu = 0
+    best_smooth_bleu = 0
     train_losses = []
     valid_losses = []
-    valid_bleus = []
+    valid_strict_bleus = []
+    valid_smooth_bleus = []
     
     print("\nStarting training...")
     for epoch in range(args.num_epochs):
@@ -251,19 +272,22 @@ def main():
         train_losses.append(train_loss)
         
         # Validation
-        valid_loss, bleu_score = evaluate(model, valid_loader, criterion, trg_vocab)
+        valid_loss, strict_bleu, smooth_bleu = evaluate(model, valid_loader, criterion, trg_vocab)
         valid_losses.append(valid_loss)
-        valid_bleus.append(bleu_score)
+        valid_strict_bleus.append(strict_bleu)
+        valid_smooth_bleus.append(smooth_bleu)
         
         print(f"Train Loss: {train_loss:.4f}")
         print(f"Valid Loss: {valid_loss:.4f}")
-        print(f"Valid BLEU: {bleu_score:.4f}")
+        print(f"Valid Strict BLEU: {strict_bleu:.4f}")
+        print(f"Valid Smooth BLEU: {smooth_bleu:.4f}")
         
         wandb.log({
             "epoch": epoch + 1,
             "train_loss": train_loss,
             "valid_loss": valid_loss,
-            "valid_bleu": bleu_score,
+            "valid_strict_bleu": strict_bleu,
+            "valid_smooth_bleu": smooth_bleu,
             "learning_rate": optimizer.param_groups[0]['lr']
         })
 
@@ -271,18 +295,20 @@ def main():
         scheduler.step(valid_loss)
         
         # Save best model
-        if bleu_score > best_bleu:
-            best_bleu = bleu_score
+        if strict_bleu > best_bleu:
+            best_bleu = strict_bleu
+            best_smooth_bleu = smooth_bleu
             torch.save({
                 'epoch': epoch,
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
-                'bleu': bleu_score,
+                'strict_bleu': strict_bleu,
+                'smooth_bleu': smooth_bleu,
                 'src_vocab': src_vocab,
                 'trg_vocab': trg_vocab,
             }, os.path.join(args.save_dir, f'best.pt'))
-            print(f"Saved best model with BLEU: {bleu_score:.4f}")
-            wandb.run.summary["best_bleu"] = bleu_score
+            print(f"Saved best model with BLEU: {strict_bleu:.4f}")
+            wandb.run.summary["best_bleu"] = strict_bleu
 
         # Periodically save checkpoint
         if (epoch + 1) % 5 == 0:
@@ -290,19 +316,21 @@ def main():
                 'epoch': epoch,
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
-                'bleu': bleu_score,
+                'strict_bleu': strict_bleu,
+                'smooth_bleu': smooth_bleu,
             }, os.path.join(args.save_dir, f'epoch{epoch+1}.pt'))
     
     # Save training history
     history = {
         'train_losses': train_losses,
         'valid_losses': valid_losses,
-        'valid_bleus': valid_bleus
+        'valid_strict_bleus': valid_strict_bleus,
+        'valid_smooth_bleus': valid_smooth_bleus
     }
     with open(os.path.join(args.save_dir, f'history.json'), 'w') as f:
         json.dump(history, f, indent=2)
     
-    print(f"\nTraining completed! Best BLEU: {best_bleu:.4f}")
+    print(f"\nTraining completed! Best BLEU: {best_bleu:.4f}, Smooth BLEU: {best_smooth_bleu:.4f}")
 
 
 
