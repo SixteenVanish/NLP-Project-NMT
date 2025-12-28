@@ -12,7 +12,7 @@ import random
 
 from data_process import load_data, collate_fn
 from models.rnn_nmt import RNNSeq2Seq
-from utils import calculate_bleu_corpus, greedy_decode
+from utils import calculate_corpus_level_bleu, greedy_decode, beam_search_decode
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -117,7 +117,7 @@ def evaluate(model, dataloader, criterion, trg_vocab, max_decode_len=128):
                 all_references.append(target_tokens)
     
     avg_loss = total_loss / num_batches if num_batches > 0 else 0
-    strict_bleu, smooth_bleu = calculate_bleu_corpus(all_references, all_candidates)
+    strict_bleu, smooth_bleu = calculate_corpus_level_bleu(all_references, all_candidates)
     
     return avg_loss, strict_bleu, smooth_bleu
 

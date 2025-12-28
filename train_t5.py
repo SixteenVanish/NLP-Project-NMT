@@ -15,7 +15,7 @@ import random
 import numpy as np
 
 from data_process import load_data, collate_fn
-from utils import calculate_bleu_corpus
+from utils import calculate_corpus_level_bleu, greedy_decode, beam_search_decode
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -135,7 +135,7 @@ def evaluate(model, dataloader, tokenizer, max_decode_len=128):
                 all_references.append(ref_tokens)
     
     avg_loss = total_loss / num_batches if num_batches > 0 else 0
-    strict_bleu, smooth_bleu = calculate_bleu_corpus(all_references, all_candidates)
+    strict_bleu, smooth_bleu = calculate_corpus_level_bleu(all_references, all_candidates)
     
     return avg_loss, strict_bleu, smooth_bleu
 
@@ -156,9 +156,9 @@ def main():
                         help='Pretrained T5 model name')
     parser.add_argument('--batch_size', type=int, default=64,
                         help='Batch size')
-    parser.add_argument('--num_epochs', type=int, default=5,
+    parser.add_argument('--num_epochs', type=int, default=20,
                         help='Number of training epochs')
-    parser.add_argument('--learning_rate', type=float, default=1e-4,
+    parser.add_argument('--learning_rate', type=float, default=4e-5,
                         help='Learning rate')
     parser.add_argument('--max_len', type=int, default=512,
                         help='Maximum sequence length')

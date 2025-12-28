@@ -3,61 +3,61 @@ import torch.nn.functional as F
 import math
 from collections import Counter
 
-def calculate_bleu(reference, candidate, n=4, smooth=False):
-    if len(candidate) == 0:
-        return 0.0
-    
-    precisions = []
-    for i in range(1, n + 1):
-        ref_ngrams = get_ngrams(reference, i)
-        cand_ngrams = get_ngrams(candidate, i)
-        
-        if len(cand_ngrams) == 0:
-            precisions.append(0.0)
-            continue
-        
-        matches = 0
-        ref_counter = Counter(ref_ngrams)
-        cand_counter = Counter(cand_ngrams)
-        
-        for ngram, count in cand_counter.items():
-            matches += min(count, ref_counter.get(ngram, 0))
-        
-        if smooth and matches == 0:
-            precision = 0.1 / len(cand_ngrams)
-        else:
-            precision = matches / len(cand_ngrams)
-        
-        precisions.append(precision)
-    
-    if not smooth and any(p == 0 for p in precisions):
-        return 0.0
-    
-    log_precision = sum(math.log(p if p > 0 else 1e-9) for p in precisions) / n
-    
-    # 长度惩罚 (BP)
-    if len(candidate) < len(reference):
-        bp = math.exp(1 - len(reference) / len(candidate))
-    else:
-        bp = 1.0
-        
-    return bp * math.exp(log_precision)
+from nltk.translate.bleu_score import corpus_bleu, sentence_bleu, SmoothingFunction
 
 
 def calculate_bleu_corpus(references, candidates, n=4):
+    """
+    Calculate corpus average BLEU using NLTK
+    strict: strict mode, no smoothing
+    smooth: smooth mode, using SmoothingFunction().method1
+    """
     strict_scores = []
     smooth_scores = []
     
+    # initialize smoothing method 1
+    chencherry = SmoothingFunction() 
+    
+    # NLTK weight configuration, e.g. (0.25, 0.25, 0.25, 0.25) for n=4
+    weights = tuple([1.0 / n] * n)
+    
     for ref, cand in zip(references, candidates):
-        # 计算严格版
-        strict_scores.append(calculate_bleu(ref, cand, n, smooth=False))
-        # 计算平滑版
-        smooth_scores.append(calculate_bleu(ref, cand, n, smooth=True))
+        # NLTK sentence_bleu receives reference list (possibly multiple reference sentences) and candidate sentence
+        # Note: ref needs to be wrapped as [ref], because a candidate sentence can correspond to multiple reference sentences
+        
+        # 1. Calculate strict mode (no smoothing)
+        # If the n-gram matching is 0, the result will be 0
+        score_strict = sentence_bleu([ref], cand, weights=weights)
+        strict_scores.append(score_strict)
+        
+        # 2. Calculate smooth mode (Method 1)
+        # method1 will add a very small epsilon to the n-gram score for 0 matching
+        score_smooth = sentence_bleu(
+            [ref], 
+            cand, 
+            weights=weights, 
+            smoothing_function=chencherry.method1
+        )
+        smooth_scores.append(score_smooth)
     
     avg_strict = sum(strict_scores) / len(strict_scores) if strict_scores else 0.0
     avg_smooth = sum(smooth_scores) / len(smooth_scores) if smooth_scores else 0.0
     
     return avg_strict, avg_smooth
+
+
+def calculate_corpus_level_bleu(references, candidates, n=4):
+    # convert references to [[[ref1]], [[ref2]], ...] format
+    formatted_refs = [[r] for r in references]
+    weights = tuple([1.0 / n] * n)
+    chencherry = SmoothingFunction()
+    
+    # strict mode
+    strict = corpus_bleu(formatted_refs, candidates, weights=weights)
+    # smooth mode
+    smooth = corpus_bleu(formatted_refs, candidates, weights=weights, smoothing_function=chencherry.method1)
+    
+    return strict, smooth
 
 
 def get_ngrams(tokens, n):
